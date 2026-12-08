@@ -605,358 +605,379 @@ jobs:
           }
           END_OF_FILE
 
-          mkdir -p proj/app/src/main/java/com/example/screencustomizer
           cat > proj/app/src/main/java/com/example/screencustomizer/MainActivity.kt <<'END_OF_FILE'
-          package com.example.screencustomizer
+package com.example.screencustomizer
 
-          import android.Manifest
-          import android.app.WallpaperManager
-          import android.content.Intent
-          import android.media.RingtoneManager
-          import android.net.Uri
-          import android.os.Build
-          import android.os.Bundle
-          import android.provider.Settings
-          import android.widget.Toast
-          import androidx.activity.ComponentActivity
-          import androidx.activity.compose.setContent
-          import androidx.activity.result.contract.ActivityResultContracts
-          import androidx.compose.foundation.background
-          import androidx.compose.foundation.layout.*
-          import androidx.compose.foundation.rememberScrollState
-          import androidx.compose.foundation.shape.RoundedCornerShape
-          import androidx.compose.foundation.verticalScroll
-          import androidx.compose.material.icons.Icons
-          import androidx.compose.material.icons.filled.*
-          import androidx.compose.material3.*
-          import androidx.compose.runtime.*
-          import androidx.compose.ui.Alignment
-          import androidx.compose.ui.Modifier
-          import androidx.compose.ui.graphics.Brush
-          import androidx.compose.ui.graphics.Color
-          import androidx.compose.ui.platform.LocalContext
-          import androidx.compose.ui.text.font.FontWeight
-          import androidx.compose.ui.unit.dp
-          import androidx.compose.ui.unit.sp
-          import java.text.SimpleDateFormat
-          import java.util.*
+import android.Manifest
+import android.app.WallpaperManager
+import android.content.Context
+import android.content.Intent
+import android.media.RingtoneManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.text.SimpleDateFormat
+import java.util.*
 
-          class MainActivity : ComponentActivity() {
+class MainActivity : ComponentActivity() {
 
-              private var pickWallpaper by mutableStateOf<Uri?>(null)
-              private var pickSound by mutableStateOf<Uri?>(null)
+    private var pickSound by mutableStateOf<Uri?>(null)
+    private lateinit var pickWallLauncher: ActivityResultLauncher<String>
+    private lateinit var pickSoundLauncher: ActivityResultLauncher<String>
 
-              private val pickWall = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-                  pickWallpaper = uri
-                  uri?.let { u ->
-                      Thread {
-                          runCatching {
-                              contentResolver.openInputStream(u)?.use {
-                                  WallpaperManager.getInstance(this)
-                                      .setStream(it, null, true, WallpaperManager.FLAG_LOCK)
-                              }
-                          }
-                      }.start()
-                  }
-              }
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
 
-              private val pickSnd = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-                  pickSound = uri
-              }
+        pickWallLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+            uri ?: return@registerForActivityResult
+            Thread {
+                runCatching {
+                    contentResolver.openInputStream(uri)?.use {
+                        WallpaperManager.getInstance(this)
+                            .setStream(it, null, true, WallpaperManager.FLAG_LOCK)
+                    }
+                }
+            }.start()
+        }
 
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
-                  setContent { AppUI() }
-              }
+        pickSoundLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+            pickSound = uri
+        }
 
-              @OptIn(ExperimentalMaterial3Api::class)
-              @Composable
-              private fun AppUI() {
-                  val ctx = LocalContext.current
-                  var s by remember { mutableStateOf(NotificationStore.load(ctx)) }
-                  var previewItems by remember {
-                      mutableStateOf(
-                          listOf(
-                              NotifItem("WhatsApp", "Budi", "Halo, apa kabar?"),
-                              NotifItem("Gmail", "Promo", "Diskon 50% hari ini"),
-                              NotifItem("Instagram", "rani", "Mengirim reels")
-                          )
-                      )
-                  }
-                  val tint = Color(s.tintColor)
+        setContent {
+            var s by remember { mutableStateOf(NotificationStore.load(this)) }
+            var previewItems by remember {
+                mutableStateOf(
+                    listOf(
+                        NotifItem("WhatsApp", "Budi", "Halo, apa kabar?"),
+                        NotifItem("Gmail", "Promo", "Diskon 50% hari ini"),
+                        NotifItem("Instagram", "rani", "Mengirim reels")
+                    )
+                )
+            }
+            val context = this
+            AppScaffold(
+                s = s,
+                previewItems = previewItems,
+                onSettings = { new ->
+                    s = new
+                    NotificationStore.save(context, new)
+                },
+                onPickWallpaper = { pickWallLauncher.launch("image/*") },
+                onPickSound = { pickSoundLauncher.launch("audio/*") },
+                pickedSound = pickSound,
+                clearPickedSound = { pickSound = null }
+            )
+        }
+    }
+}
 
-                  fun persist(new: LockSettings) { s = new; NotificationStore.save(ctx, new) }
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AppScaffold(
+    s: LockSettings,
+    previewItems: List<NotifItem>,
+    onSettings: (LockSettings) -> Unit,
+    onPickWallpaper: () -> Unit,
+    onPickSound: () -> Unit,
+    pickedSound: Uri?,
+    clearPickedSound: () -> Unit
+) {
+    val ctx = LocalContext.current
+    val tint = Color(s.tintColor)
 
-                  Scaffold(
-                      containerColor = Color(0xFF0B0B12),
-                      topBar = {
-                          TopAppBar(
-                              title = { Text("Screen Customizer", color = Color.White) },
-                              colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
-                          )
-                      }
-                  ) { pad ->
-                      Column(
-                          Modifier
-                              .padding(pad)
-                              .verticalScroll(rememberScrollState())
-                              .padding(16.dp)
-                              .background(
-                                  Brush.verticalGradient(
-                                      listOf(Color(0xFF1B1035), Color(0xFF0B0B12))
-                                  )
-                              )
-                      ) {
-                          // ---- Preview ----
-                          Text("Preview", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
-                          Spacer(Modifier.height(8.dp))
-                          LockPreview(s, previewItems, tint)
-                          Spacer(Modifier.height(20.dp))
+    LaunchedEffect(pickedSound) {
+        pickedSound?.let {
+            onSettings(s.copy(soundUri = it.toString()))
+            clearPickedSound()
+        }
+    }
 
-                          // ---- Permissions ----
-                          GlassSection("Izin", tint, s) {
-                              PermRow("Akses notifikasi", Icons.Filled.Notifications) {
-                                  ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                              }
-                              PermRow("Tampil di atas aplikasi", Icons.Filled.Layers) {
-                                  ctx.startActivity(
-                                      Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}"))
-                                  )
-                              }
-                              PermRow("Notifikasi Android 13+", Icons.Filled.Campaign) {
-                                  if (Build.VERSION.SDK_INT >= 33)
-                                      requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0)
-                              }
-                              PermRow("Wallpaper layar kunci", Icons.Filled.Wallpaper) {
-                                  pickWall.launch("image/*")
-                              }
-                          }
+    Scaffold(
+        containerColor = Color(0xFF0B0B12),
+        topBar = {
+            TopAppBar(
+                title = { Text("Screen Customizer", color = Color.White) },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
+            )
+        }
+    ) { pad ->
+        Column(
+            Modifier
+                .padding(pad)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp)
+        ) {
+            Text("Preview", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+            Spacer(Modifier.height(8.dp))
+            LockPreview(s, previewItems, tint)
+            Spacer(Modifier.height(20.dp))
 
-                          Spacer(Modifier.height(16.dp))
+            GlassSection("Izin", tint, s) {
+                PermRow("Akses notifikasi", Icons.Filled.Notifications) {
+                    ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                }
+                PermRow("Tampil di atas aplikasi", Icons.Filled.Layers) {
+                    ctx.startActivity(
+                        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}"))
+                    )
+                }
+                PermRow("Notifikasi Android 13+", Icons.Filled.Campaign) {
+                    if (Build.VERSION.SDK_INT >= 33 && ctx is ComponentActivity)
+                        ctx.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0)
+                }
+                PermRow("Wallpaper layar kunci", Icons.Filled.Wallpaper) {
+                    onPickWallpaper()
+                }
+            }
 
-                          // ---- Lock model ----
-                          GlassSection("Model Layar Kunci", tint, s) {
-                              Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                  LockModel.values().forEach { m ->
-                                      FilterChip(
-                                          selected = s.model == m,
-                                          onClick = { persist(s.copy(model = m)) },
-                                          label = { Text(m.name) }
-                                      )
-                                  }
-                              }
-                          }
+            Spacer(Modifier.height(16.dp))
 
-                          Spacer(Modifier.height(16.dp))
+            GlassSection("Model Layar Kunci", tint, s) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LockModel.values().forEach { m ->
+                        FilterChip(
+                            selected = s.model == m,
+                            onClick = { onSettings(s.copy(model = m)) },
+                            label = { Text(m.name) }
+                        )
+                    }
+                }
+            }
 
-                          // ---- Notification card style ----
-                          GlassSection("Gaya Kartu Notifikasi", tint, s) {
-                              Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                  NotifCardStyle.values().forEach { st ->
-                                      FilterChip(
-                                          selected = s.notifStyle == st,
-                                          onClick = { persist(s.copy(notifStyle = st)) },
-                                          label = { Text(st.name) }
-                                      )
-                                  }
-                              }
-                          }
+            Spacer(Modifier.height(16.dp))
 
-                          Spacer(Modifier.height(16.dp))
+            GlassSection("Gaya Kartu Notifikasi", tint, s) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    NotifCardStyle.values().forEach { st ->
+                        FilterChip(
+                            selected = s.notifStyle == st,
+                            onClick = { onSettings(s.copy(notifStyle = st)) },
+                            label = { Text(st.name) }
+                        )
+                    }
+                }
+            }
 
-                          // ---- Glass settings ----
-                          GlassSection("Liquid Glass", tint, s) {
-                              Row(verticalAlignment = Alignment.CenterVertically) {
-                                  Text("Aktif", color = Color.White, modifier = Modifier.weight(1f))
-                                  Switch(checked = s.glassEnabled, onCheckedChange = { persist(s.copy(glassEnabled = it)) })
-                              }
-                              Text("Intensitas ${"%.2f".format(s.glassIntensity)}", color = Color.White.copy(0.8f))
-                              Slider(
-                                  value = s.glassIntensity,
-                                  onValueChange = { persist(s.copy(glassIntensity = it)) },
-                                  valueRange = 0f..1f
-                              )
-                              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                  listOf(0xFF7B61FF, 0xFF00E5FF, 0xFFFF3D71, 0xFF00FFB2).forEach { c ->
-                                      Box(
-                                          Modifier
-                                              .size(28.dp)
-                                              .background(Color(c), RoundedCornerShape(50))
-                                              .then(
-                                                  if (s.tintColor == c) Modifier.padding(3.dp) else Modifier
-                                              )
-                                      ) { }
-                                  }
-                              }
-                          }
+            Spacer(Modifier.height(16.dp))
 
-                          Spacer(Modifier.height(16.dp))
+            GlassSection("Liquid Glass", tint, s) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Aktif", color = Color.White, modifier = Modifier.weight(1f))
+                    Switch(checked = s.glassEnabled, onCheckedChange = { onSettings(s.copy(glassEnabled = it)) })
+                }
+                Text("Intensitas ${"%.2f".format(s.glassIntensity)}", color = Color.White.copy(0.8f))
+                Slider(
+                    value = s.glassIntensity,
+                    onValueChange = { onSettings(s.copy(glassIntensity = it)) },
+                    valueRange = 0f..1f
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0xFF7B61FF, 0xFF00E5FF, 0xFFFF3D71, 0xFF00FFB2).forEach { c ->
+                        Box(
+                            Modifier
+                                .size(28.dp)
+                                .background(Color(c), RoundedCornerShape(50))
+                        ) { }
+                    }
+                }
+            }
 
-                          // ---- Sound ----
-                          GlassSection("Suara & Getar", tint, s) {
-                              Row(verticalAlignment = Alignment.CenterVertically) {
-                                  Text("Suara notifikasi", color = Color.White, modifier = Modifier.weight(1f))
-                                  Switch(checked = s.soundEnabled, onCheckedChange = { persist(s.copy(soundEnabled = it)) })
-                              }
-                              Row(verticalAlignment = Alignment.CenterVertically) {
-                                  Text("Getar", color = Color.White, modifier = Modifier.weight(1f))
-                                  Switch(checked = s.vibrate, onCheckedChange = { persist(s.copy(vibrate = it)) })
-                              }
-                              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                  Button(onClick = { pickSnd.launch("audio/*") }) { Text("Pilih suara") }
-                                  Button(onClick = {
-                                      val u = if (s.soundUri.isNotBlank()) Uri.parse(s.soundUri)
-                                              else NotificationStore.defaultSound(ctx)
-                                      runCatching { RingtoneManager.getRingtone(ctx, u)?.play() }
-                                  }) { Text("Preview") }
-                              }
-                              if (s.soundUri.isNotBlank()) {
-                                  Text("Aktif: ${s.soundUri.takeLast(40)}", color = Color.White.copy(0.6f), fontSize = 11.sp)
-                              }
-                              pickSound?.let { u ->
-                                  LaunchedEffect(u) {
-                                      persist(s.copy(soundUri = u.toString()))
-                                      pickSound = null
-                                  }
-                              }
-                          }
+            Spacer(Modifier.height(16.dp))
 
-                          Spacer(Modifier.height(16.dp))
+            GlassSection("Suara & Getar", tint, s) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Suara notifikasi", color = Color.White, modifier = Modifier.weight(1f))
+                    Switch(checked = s.soundEnabled, onCheckedChange = { onSettings(s.copy(soundEnabled = it)) })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Getar", color = Color.White, modifier = Modifier.weight(1f))
+                    Switch(checked = s.vibrate, onCheckedChange = { onSettings(s.copy(vibrate = it)) })
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = onPickSound) { Text("Pilih suara") }
+                    Button(onClick = {
+                        val u = if (s.soundUri.isNotBlank()) Uri.parse(s.soundUri)
+                                else NotificationStore.defaultSound(ctx)
+                        runCatching { RingtoneManager.getRingtone(ctx, u)?.play() }
+                    }) { Text("Preview") }
+                }
+                if (s.soundUri.isNotBlank()) {
+                    Text(
+                        "Aktif: ${s.soundUri.takeLast(40)}",
+                        color = Color.White.copy(0.6f),
+                        fontSize = 11.sp
+                    )
+                }
+            }
 
-                          // ---- Toggle service ----
-                          Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                              Button(
-                                  onClick = {
-                                      if (!Settings.canDrawOverlays(ctx)) {
-                                          Toast.makeText(ctx, "Izinkan overlay dulu", Toast.LENGTH_SHORT).show()
-                                      } else {
-                                          ctx.startForegroundService(Intent(ctx, LockService::class.java))
-                                          Toast.makeText(ctx, "Aktif", Toast.LENGTH_SHORT).show()
-                                      }
-                                  },
-                                  modifier = Modifier.weight(1f)
-                              ) { Text("Aktifkan") }
-                              OutlinedButton(
-                                  onClick = {
-                                      ctx.stopService(Intent(ctx, LockService::class.java))
-                                      Toast.makeText(ctx, "Nonaktif", Toast.LENGTH_SHORT).show()
-                                  },
-                                  modifier = Modifier.weight(1f)
-                              ) { Text("Matikan") }
-                          }
+            Spacer(Modifier.height(16.dp))
 
-                          Spacer(Modifier.height(24.dp))
-                          Text(
-                              "Catatan: preview menggunakan data contoh. Notifikasi nyata muncul di layar kunci bila akses notifikasi sudah diizinkan.",
-                              color = Color.White.copy(0.4f), fontSize = 11.sp
-                          )
-                      }
-                  }
-              }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        if (!Settings.canDrawOverlays(ctx)) {
+                            Toast.makeText(ctx, "Izinkan overlay dulu", Toast.LENGTH_SHORT).show()
+                        } else {
+                            ctx.startForegroundService(Intent(ctx, LockService::class.java))
+                            Toast.makeText(ctx, "Aktif", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) { Text("Aktifkan") }
+                OutlinedButton(
+                    onClick = {
+                        ctx.stopService(Intent(ctx, LockService::class.java))
+                        Toast.makeText(ctx, "Nonaktif", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.weight(1f)
+                ) { Text("Matikan") }
+            }
 
-              @Composable
-              private fun LockPreview(s: LockSettings, items: List<NotifItem>, tint: Color) {
-                  val bg = when (s.model) {
-                      LockModel.Glass   -> Brush.verticalGradient(listOf(Color(0xFF2B1B5A), Color(0xFF0B0B12)))
-                      LockModel.Minimal -> Brush.verticalGradient(listOf(Color.Black, Color.Black))
-                      LockModel.Neon    -> Brush.verticalGradient(listOf(Color(0xFF110022), Color(0xFF000000)))
-                      LockModel.Ios     -> Brush.verticalGradient(listOf(Color(0xFF3A3A3A), Color(0xFF111111)))
-                  }
-                  Box(
-                      Modifier
-                          .fillMaxWidth()
-                          .height(360.dp)
-                          .background(bg, RoundedCornerShape(24.dp))
-                          .padding(16.dp)
-                  ) {
-                      Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxSize()) {
-                          Text(
-                              SimpleDateFormat(if (s.clock24h) "HH:mm" else "hh:mm", Locale.getDefault()).format(Date()),
-                              color = Color.White, fontSize = 44.sp,
-                              fontWeight = if (s.model == LockModel.Neon) FontWeight.Bold else FontWeight.Light
-                          )
-                          Text(
-                              SimpleDateFormat("EEEE, d MMM", Locale.getDefault()).format(Date()),
-                              color = Color.White.copy(0.6f), fontSize = 12.sp
-                          )
-                          Spacer(Modifier.height(12.dp))
-                          items.take(3).forEach { n ->
-                              Spacer(Modifier.height(6.dp))
-                              PreviewNotifCard(n, s, tint)
-                          }
-                      }
-                  }
-              }
+            Spacer(Modifier.height(24.dp))
+            Text(
+                "Catatan: preview menggunakan data contoh. Notifikasi nyata muncul di layar kunci bila akses notifikasi sudah diizinkan.",
+                color = Color.White.copy(0.4f), fontSize = 11.sp
+            )
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
 
-              @Composable
-              private fun PreviewNotifCard(n: NotifItem, s: LockSettings, tint: Color) {
-                  when (s.notifStyle) {
-                      NotifCardStyle.Glass -> LiquidGlass(
-                          Modifier.fillMaxWidth(), corner = 18.dp,
-                          intensity = s.glassIntensity, tint = tint, enabled = s.glassEnabled, blurRadius = 0f
-                      ) {
-                          Column(Modifier.padding(10.dp)) {
-                              Text(n.app, color = Color.White.copy(0.6f), fontSize = 10.sp)
-                              Text(n.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                              Text(n.text, color = Color.White.copy(0.8f), fontSize = 12.sp)
-                          }
-                      }
-                      NotifCardStyle.Pill -> Row(
-                          Modifier.fillMaxWidth()
-                              .background(Color.White.copy(if (s.glassEnabled) 0.14f else 0.08f), RoundedCornerShape(50))
-                              .padding(horizontal = 12.dp, vertical = 8.dp)
-                      ) {
-                          Text("${n.app}: ${n.title}", color = Color.White, fontSize = 12.sp, maxLines = 1)
-                      }
-                      NotifCardStyle.Banner -> LiquidGlass(
-                          Modifier.fillMaxWidth(), corner = 14.dp,
-                          intensity = s.glassIntensity, tint = tint, enabled = s.glassEnabled, blurRadius = 0f
-                      ) {
-                          Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                              Box(Modifier.size(8.dp).background(tint, RoundedCornerShape(50)))
-                              Spacer(Modifier.width(8.dp))
-                              Column {
-                                  Text(n.app, color = Color.White.copy(0.6f), fontSize = 9.sp)
-                                  Text(n.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                              }
-                          }
-                      }
-                      NotifCardStyle.Inline -> Column(Modifier.fillMaxWidth().padding(4.dp)) {
-                          Text(n.app, color = Color.White.copy(0.6f), fontSize = 9.sp)
-                          Text(n.title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                      }
-                  }
-              }
+@Composable
+private fun LockPreview(s: LockSettings, items: List<NotifItem>, tint: Color) {
+    val bg = when (s.model) {
+        LockModel.Glass   -> Brush.verticalGradient(listOf(Color(0xFF2B1B5A), Color(0xFF0B0B12)))
+        LockModel.Minimal -> Brush.verticalGradient(listOf(Color.Black, Color.Black))
+        LockModel.Neon    -> Brush.verticalGradient(listOf(Color(0xFF110022), Color(0xFF000000)))
+        LockModel.Ios     -> Brush.verticalGradient(listOf(Color(0xFF3A3A3A), Color(0xFF111111)))
+    }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(360.dp)
+            .background(bg, RoundedCornerShape(24.dp))
+            .padding(16.dp)
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Text(
+                SimpleDateFormat(if (s.clock24h) "HH:mm" else "hh:mm", Locale.getDefault()).format(Date()),
+                color = Color.White, fontSize = 44.sp,
+                fontWeight = if (s.model == LockModel.Neon) FontWeight.Bold else FontWeight.Light
+            )
+            Text(
+                SimpleDateFormat("EEEE, d MMM", Locale.getDefault()).format(Date()),
+                color = Color.White.copy(0.6f), fontSize = 12.sp
+            )
+            Spacer(Modifier.height(12.dp))
+            items.take(3).forEach { n ->
+                Spacer(Modifier.height(6.dp))
+                PreviewNotifCard(n, s, tint)
+            }
+        }
+    }
+}
 
-              @Composable
-              private fun GlassSection(title: String, tint: Color, s: LockSettings, content: @Composable ColumnScope.() -> Unit) {
-                  LiquidGlass(
-                      modifier = Modifier.fillMaxWidth(),
-                      corner = 24.dp, intensity = s.glassIntensity, tint = tint, enabled = s.glassEnabled, blurRadius = 0f
-                  ) {
-                      Column(Modifier.padding(16.dp)) {
-                          Text(title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                          Spacer(Modifier.height(8.dp))
-                          content()
-                      }
-                  }
-              }
+@Composable
+private fun PreviewNotifCard(n: NotifItem, s: LockSettings, tint: Color) {
+    when (s.notifStyle) {
+        NotifCardStyle.Glass -> LiquidGlass(
+            Modifier.fillMaxWidth(), corner = 18.dp,
+            intensity = s.glassIntensity, tint = tint, enabled = s.glassEnabled, blurRadius = 0f
+        ) {
+            Column(Modifier.padding(10.dp)) {
+                Text(n.app, color = Color.White.copy(0.6f), fontSize = 10.sp)
+                Text(n.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                Text(n.text, color = Color.White.copy(0.8f), fontSize = 12.sp)
+            }
+        }
+        NotifCardStyle.Pill -> Row(
+            Modifier.fillMaxWidth()
+                .background(Color.White.copy(if (s.glassEnabled) 0.14f else 0.08f), RoundedCornerShape(50))
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Text("${n.app}: ${n.title}", color = Color.White, fontSize = 12.sp, maxLines = 1)
+        }
+        NotifCardStyle.Banner -> LiquidGlass(
+            Modifier.fillMaxWidth(), corner = 14.dp,
+            intensity = s.glassIntensity, tint = tint, enabled = s.glassEnabled, blurRadius = 0f
+        ) {
+            Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(8.dp).background(tint, RoundedCornerShape(50)))
+                Spacer(Modifier.width(8.dp))
+                Column {
+                    Text(n.app, color = Color.White.copy(0.6f), fontSize = 9.sp)
+                    Text(n.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                }
+            }
+        }
+        NotifCardStyle.Inline -> Column(Modifier.fillMaxWidth().padding(4.dp)) {
+            Text(n.app, color = Color.White.copy(0.6f), fontSize = 9.sp)
+            Text(n.title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        }
+    }
+}
 
-              @Composable
-              private fun PermRow(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
-                  Row(
-                      Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                      verticalAlignment = Alignment.CenterVertically
-                  ) {
-                          Icon(icon, null, tint = Color.White.copy(0.85f))
-                          Spacer(Modifier.width(12.dp))
-                          Text(label, color = Color.White, modifier = Modifier.weight(1f), fontSize = 14.sp)
-                          TextButton(onClick = onClick) { Text("Buka") }
-                      }
-                  }
-              }
-          }
-          END_OF_FILE
+@Composable
+private fun GlassSection(
+    title: String,
+    tint: Color,
+    s: LockSettings,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    LiquidGlass(
+        modifier = Modifier.fillMaxWidth(),
+        corner = 24.dp, intensity = s.glassIntensity, tint = tint,
+        enabled = s.glassEnabled, blurRadius = 0f
+    ) {
+        Column(Modifier.padding(16.dp)) {
+            Text(title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            Spacer(Modifier.height(8.dp))
+            content()
+        }
+    }
+}
+
+@Composable
+private fun PermRow(label: String, icon: ImageVector, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, contentDescription = null, tint = Color.White.copy(0.85f))
+        Spacer(Modifier.width(12.dp))
+        Text(label, color = Color.White, modifier = Modifier.weight(1f), fontSize = 14.sp)
+        TextButton(onClick = onClick) { Text("Buka") }
+    }
+}
+END_OF_FILE
 
       - name: Build debug APK
         working-directory: proj
