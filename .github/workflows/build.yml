@@ -1,27 +1,37 @@
 name: Build APK
+
 on:
   push:
-    branches: [main, master]
   workflow_dispatch:
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Unzip source
-        run: unzip -q -o GlassPanel.zip
+
+      - name: Unzip project
+        run: |
+          unzip -q LiveCam.zip -d work
+          DIR=$(dirname "$(find work -name settings.gradle.kts | head -1)")
+          echo "PROJECT_DIR=$DIR" >> $GITHUB_ENV
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
-          build-root-directory: GlassPanel
-      - name: Build
-        working-directory: GlassPanel
-        run: gradle assembleDebug --stacktrace
+
+      - name: Build debug APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: gradle assembleDebug --no-daemon
+
       - uses: actions/upload-artifact@v4
         with:
-          name: GlassPanel-debug-apk
-          path: GlassPanel/app/build/outputs/apk/debug/*.apk
+          name: LiveCam-debug-apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
