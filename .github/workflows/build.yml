@@ -31,17 +31,20 @@ jobs:
           rootProject.name = "ScreenCustomizer"
           include(":app")
           END_OF_FILE
+
           cat > proj/build.gradle.kts <<'END_OF_FILE'
           plugins {
               id("com.android.application") version "8.2.2" apply false
               id("org.jetbrains.kotlin.android") version "1.9.22" apply false
           }
           END_OF_FILE
+
           cat > proj/gradle.properties <<'END_OF_FILE'
           org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
           android.useAndroidX=true
           kotlin.code.style=official
           END_OF_FILE
+
           mkdir -p proj/app
           cat > proj/app/build.gradle.kts <<'END_OF_FILE'
           plugins {
@@ -55,22 +58,46 @@ jobs:
 
               defaultConfig {
                   applicationId = "com.example.screencustomizer"
-                  minSdk = 27
+                  minSdk = 31
                   targetSdk = 34
-                  versionCode = 1
-                  versionName = "1.0"
+                  versionCode = 2
+                  versionName = "2.0"
               }
+              buildFeatures { compose = true }
+              composeOptions { kotlinCompilerExtensionVersion = "1.5.8" }
               compileOptions {
                   sourceCompatibility = JavaVersion.VERSION_17
                   targetCompatibility = JavaVersion.VERSION_17
               }
               kotlinOptions { jvmTarget = "17" }
+              packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
           }
 
           dependencies {
               implementation("androidx.core:core-ktx:1.12.0")
+              implementation("androidx.activity:activity-compose:1.8.2")
+              implementation(platform("androidx.compose:compose-bom:2024.02.00"))
+              implementation("androidx.compose.ui:ui")
+              implementation("androidx.compose.ui:ui-graphics")
+              implementation("androidx.compose.foundation:foundation")
+              implementation("androidx.compose.material3:material3")
+              implementation("androidx.compose.material:material-icons-extended")
           }
           END_OF_FILE
+
+          mkdir -p proj/app/src/main/res/values
+          cat > proj/app/src/main/res/values/styles.xml <<'END_OF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="AppTheme" parent="android:Theme.DeviceDefault.Light.NoActionBar" />
+              <style name="LockTheme" parent="android:Theme.DeviceDefault.NoActionBar">
+                  <item name="android:windowIsTranslucent">true</item>
+                  <item name="android:windowBackground">@android:color/transparent</item>
+                  <item name="android:windowShowWallpaper">true</item>
+              </style>
+          </resources>
+          END_OF_FILE
+
           mkdir -p proj/app/src/main
           cat > proj/app/src/main/AndroidManifest.xml <<'END_OF_FILE'
           <?xml version="1.0" encoding="utf-8"?>
@@ -81,6 +108,7 @@ jobs:
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
               <uses-permission android:name="android.permission.SET_WALLPAPER" />
+              <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
 
               <application
                   android:icon="@android:drawable/sym_def_app_icon"
@@ -124,138 +152,238 @@ jobs:
               </application>
           </manifest>
           END_OF_FILE
-          mkdir -p proj/app/src/main/res/values
-          cat > proj/app/src/main/res/values/styles.xml <<'END_OF_FILE'
-          <?xml version="1.0" encoding="utf-8"?>
-          <resources>
-              <style name="AppTheme" parent="android:Theme.DeviceDefault.Light.NoActionBar" />
-              <style name="LockTheme" parent="android:Theme.DeviceDefault.NoActionBar">
-                  <item name="android:windowIsTranslucent">true</item>
-                  <item name="android:windowBackground">@android:color/transparent</item>
-                  <item name="android:windowShowWallpaper">true</item>
-              </style>
-          </resources>
-          END_OF_FILE
+
           mkdir -p proj/app/src/main/java/com/example/screencustomizer
-          cat > proj/app/src/main/java/com/example/screencustomizer/LockActivity.kt <<'END_OF_FILE'
+          cat > proj/app/src/main/java/com/example/screencustomizer/NotificationStore.kt <<'END_OF_FILE'
           package com.example.screencustomizer
 
-          import android.app.Activity
-          import android.app.KeyguardManager
-          import android.graphics.Color
-          import android.graphics.Typeface
-          import android.os.Bundle
-          import android.view.Gravity
-          import android.view.GestureDetector
-          import android.view.MotionEvent
-          import android.widget.Button
-          import android.widget.LinearLayout
-          import android.widget.ScrollView
-          import android.widget.TextClock
-          import android.widget.TextView
+          import android.content.Context
+          import android.media.RingtoneManager
+          import android.net.Uri
+          import org.json.JSONArray
+          import org.json.JSONObject
 
-          class LockActivity : Activity() {
+          data class NotifItem(val app: String, val title: String, val text: String, val ts: Long = System.currentTimeMillis())
 
-              private lateinit var list: LinearLayout
+          enum class LockModel { Glass, Minimal, Neon, Ios }
+          enum class NotifCardStyle { Glass, Pill, Banner, Inline }
 
-              private val gestures by lazy {
-                  GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
-                      override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
-                          if (vy < -1500f) { unlock(); return true }
-                          return false
+          data class LockSettings(
+              val model: LockModel = LockModel.Glass,
+              val notifStyle: NotifCardStyle = NotifCardStyle.Glass,
+              val glassEnabled: Boolean = true,
+              val glassIntensity: Float = 0.7f,
+              val tintColor: Long = 0xFF7B61FF,
+              val showClock: Boolean = true,
+              val clock24h: Boolean = true,
+              val soundUri: String = "",
+              val soundEnabled: Boolean = true,
+              val vibrate: Boolean = true
+          )
+
+          object NotificationStore {
+              @Volatile var items: List<NotifItem> = emptyList()
+              @Volatile var onChange: (() -> Unit)? = null
+
+              // ---- settings persistence ----
+              private const val PREF = "sc_pref"
+
+              fun load(ctx: Context): LockSettings {
+                  val p = ctx.getSharedPreferences(PREF, 0)
+                  return LockSettings(
+                      model = runCatching { LockModel.valueOf(p.getString("model", "Glass")!!) }.getOrDefault(LockModel.Glass),
+                      notifStyle = runCatching { NotifCardStyle.valueOf(p.getString("nstyle", "Glass")!!) }.getOrDefault(NotifCardStyle.Glass),
+                      glassEnabled = p.getBoolean("glass", true),
+                      glassIntensity = p.getFloat("intensity", 0.7f),
+                      tintColor = p.getLong("tint", 0xFF7B61FF),
+                      showClock = p.getBoolean("clock", true),
+                      clock24h = p.getBoolean("clock24", true),
+                      soundUri = p.getString("sound", "")!!,
+                      soundEnabled = p.getBoolean("soundOn", true),
+                      vibrate = p.getBoolean("vibrate", true)
+                  )
+              }
+
+              fun save(ctx: Context, s: LockSettings) {
+                  ctx.getSharedPreferences(PREF, 0).edit().apply {
+                      putString("model", s.model.name)
+                      putString("nstyle", s.notifStyle.name)
+                      putBoolean("glass", s.glassEnabled)
+                      putFloat("intensity", s.glassIntensity)
+                      putLong("tint", s.tintColor)
+                      putBoolean("clock", s.showClock)
+                      putBoolean("clock24", s.clock24h)
+                      putString("sound", s.soundUri)
+                      putBoolean("soundOn", s.soundEnabled)
+                      putBoolean("vibrate", s.vibrate)
+                      apply()
+                  }
+              }
+
+              fun defaultSound(ctx: Context): Uri =
+                  RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+          }
+          END_OF_FILE
+
+          mkdir -p proj/app/src/main/java/com/example/screencustomizer
+          cat > proj/app/src/main/java/com/example/screencustomizer/Glass.kt <<'END_OF_FILE'
+          package com.example.screencustomizer
+
+          import android.graphics.RenderEffect
+          import android.graphics.Shader
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.border
+          import androidx.compose.foundation.layout.Box
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.runtime.Composable
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.graphics.Brush
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.graphics.asComposeRenderEffect
+          import androidx.compose.ui.graphics.graphicsLayer
+          import androidx.compose.ui.unit.Dp
+          import androidx.compose.ui.unit.dp
+
+          /**
+           * Liquid Glass surface.
+           * - `blurRadius` di atas 0 hanya menghasilkan efek nyata di API 31+ (RenderEffect).
+           * - Selalu ada gradient + border highlight biar tetap "glassy" walau blur dimatikan.
+           */
+          @Composable
+          fun LiquidGlass(
+              modifier: Modifier = Modifier,
+              corner: Dp = 24.dp,
+              intensity: Float = 0.7f,
+              tint: Color = Color(0xFF7B61FF),
+              enabled: Boolean = true,
+              blurRadius: Float = 30f,
+              content: @Composable () -> Unit = {}
+          ) {
+              val shape = RoundedCornerShape(corner)
+              val alphaTop = if (enabled) (0.28f * intensity + 0.06f) else 0.10f
+              val alphaBottom = if (enabled) (0.12f * intensity + 0.04f) else 0.05f
+              val tintAlpha = if (enabled) (0.18f * intensity) else 0.08f
+              val borderAlpha = if (enabled) (0.55f * intensity + 0.15f) else 0.20f
+
+              Box(
+                  modifier = modifier
+                      .graphicsLayer {
+                          if (enabled && blurRadius > 0f && android.os.Build.VERSION.SDK_INT >= 31) {
+                              renderEffect = RenderEffect
+                                  .createBlurEffect(blurRadius, blurRadius, Shader.TileMode.CLAMP)
+                                  .asComposeRenderEffect()
+                          }
                       }
-                  })
-              }
+                      .clip(shape)
+                      .background(
+                          Brush.verticalGradient(
+                              listOf(
+                                  Color.White.copy(alpha = alphaTop),
+                                  tint.copy(alpha = tintAlpha),
+                                  Color.White.copy(alpha = alphaBottom)
+                              )
+                          )
+                      )
+                      .border(
+                          width = 1.dp,
+                          brush = Brush.linearGradient(
+                              listOf(
+                                  Color.White.copy(alpha = borderAlpha),
+                                  Color.White.copy(alpha = borderAlpha * 0.3f),
+                                  Color.White.copy(alpha = borderAlpha * 0.1f)
+                              )
+                          ),
+                          shape = shape
+                      )
+              ) { content() }
+          }
+          END_OF_FILE
 
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
-                  val d = resources.displayMetrics.density
-                  fun dp(v: Int) = (v * d).toInt()
+          mkdir -p proj/app/src/main/java/com/example/screencustomizer
+          cat > proj/app/src/main/java/com/example/screencustomizer/NotifService.kt <<'END_OF_FILE'
+          package com.example.screencustomizer
 
-                  val root = LinearLayout(this).apply {
-                      orientation = LinearLayout.VERTICAL
-                      setBackgroundColor(Color.parseColor("#B3000000"))
-                      setPadding(dp(24), dp(72), dp(24), dp(32))
+          import android.app.Notification
+          import android.app.NotificationManager
+          import android.content.Context
+          import android.media.AudioAttributes
+          import android.media.RingtoneManager
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Handler
+          import android.os.Looper
+          import android.os.VibrationEffect
+          import android.os.Vibrator
+          import android.os.VibratorManager
+          import android.service.notification.NotificationListenerService
+          import android.service.notification.StatusBarNotification
+
+          class NotifService : NotificationListenerService() {
+
+              override fun onListenerConnected() = refresh()
+              override fun onNotificationPosted(sbn: StatusBarNotification?) {
+                  if (sbn != null && sbn.packageName != packageName && !sbn.isOngoing) {
+                      playAlert(sbn)
                   }
-                  root.addView(TextClock(this).apply {
-                      format12Hour = "hh:mm"; format24Hour = "HH:mm"
-                      textSize = 72f; setTextColor(Color.WHITE)
-                      typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
-                      gravity = Gravity.CENTER_HORIZONTAL
-                  }, LinearLayout.LayoutParams(-1, -2))
-                  root.addView(TextClock(this).apply {
-                      format12Hour = "EEEE, d MMMM"; format24Hour = "EEEE, d MMMM"
-                      textSize = 18f; setTextColor(Color.LTGRAY)
-                      gravity = Gravity.CENTER_HORIZONTAL
-                  }, LinearLayout.LayoutParams(-1, -2))
-
-                  list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-                  root.addView(ScrollView(this).apply { addView(list) },
-                      LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(32) })
-
-                  root.addView(TextView(this).apply {
-                      text = "Geser ke atas untuk membuka"
-                      setTextColor(Color.GRAY); gravity = Gravity.CENTER_HORIZONTAL
-                  }, LinearLayout.LayoutParams(-1, -2))
-                  // Tombol cadangan agar pengguna tidak pernah terjebak di layar ini
-                  root.addView(Button(this).apply {
-                      text = "Buka kunci"
-                      setOnClickListener { unlock() }
-                  }, LinearLayout.LayoutParams(-1, -2))
-
-                  setContentView(root)
+                  refresh()
               }
+              override fun onNotificationRemoved(sbn: StatusBarNotification?) = refresh()
 
-              override fun onStart() {
-                  super.onStart()
-                  NotificationStore.onChange = { render() }
-                  render()
-              }
-
-              override fun onStop() {
-                  NotificationStore.onChange = null
-                  super.onStop()
-              }
-
-              private fun render() {
-                  list.removeAllViews()
-                  val d = resources.displayMetrics.density
-                  val items = NotificationStore.items
-                  if (items.isEmpty()) {
-                      list.addView(TextView(this).apply {
-                          text = "Tidak ada notifikasi"
-                          setTextColor(Color.GRAY); gravity = Gravity.CENTER_HORIZONTAL
-                      })
-                      return
+              private fun refresh() {
+                  val list = try {
+                      activeNotifications.orEmpty()
+                          .filter { it.packageName != packageName && !it.isOngoing }
+                          .map { sbn ->
+                              val extras = sbn.notification.extras
+                              NotifItem(
+                                  app = appLabel(sbn.packageName),
+                                  title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty(),
+                                  text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty(),
+                                  ts = sbn.postTime
+                              )
+                          }
+                  } catch (e: Exception) {
+                      emptyList()
                   }
-                  for (n in items) {
-                      list.addView(TextView(this).apply {
-                          text = "${n.app}\n${n.title}\n${n.text}".trim()
-                          setTextColor(Color.WHITE)
-                          setBackgroundColor(Color.parseColor("#33FFFFFF"))
-                          val p = (12 * d).toInt()
-                          setPadding(p, p, p, p)
-                      }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = (8 * d).toInt() })
+                  NotificationStore.items = list
+                  NotificationStore.onChange?.let { Handler(Looper.getMainLooper()).post(it) }
+              }
+
+              private fun playAlert(sbn: StatusBarNotification) {
+                  val s = NotificationStore.load(this)
+                  if (!s.soundEnabled && !s.vibrate) return
+                  // hormati setting suara per-channel notifikasi
+                  val nm = getSystemService(NotificationManager::class.java)
+                  val channel = nm.getNotificationChannel(sbn.notification.channelId ?: return)
+                  val channelSilent = channel?.sound == null && channel?.shouldVibrate() == false
+                  if (channelSilent) return
+
+                  if (s.soundEnabled) {
+                      val uri = if (s.soundUri.isNotBlank()) Uri.parse(s.soundUri)
+                                else NotificationStore.defaultSound(this)
+                      runCatching {
+                          RingtoneManager.getRingtone(this, uri)?.play()
+                      }
+                  }
+                  if (s.vibrate) {
+                      val vib = if (Build.VERSION.SDK_INT >= 31) {
+                          getSystemService(VibratorManager::class.java).defaultVibrator
+                      } else {
+                          @Suppress("DEPRECATION") getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+                      }
+                      vib.vibrate(VibrationEffect.createOneShot(120, VibrationEffect.DEFAULT_AMPLITUDE))
                   }
               }
 
-              override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-                  gestures.onTouchEvent(ev)
-                  return super.dispatchTouchEvent(ev)
-              }
-
-              private fun unlock() {
-                  val km = getSystemService(KeyguardManager::class.java)
-                  if (km.isKeyguardLocked) {
-                      km.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
-                          override fun onDismissSucceeded() { finish() }
-                      })
-                  } else {
-                      finish()
-                  }
+              private fun appLabel(pkg: String): String = try {
+                  packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+              } catch (e: Exception) {
+                  pkg
               }
           }
           END_OF_FILE
+
           mkdir -p proj/app/src/main/java/com/example/screencustomizer
           cat > proj/app/src/main/java/com/example/screencustomizer/LockService.kt <<'END_OF_FILE'
           package com.example.screencustomizer
@@ -300,154 +428,533 @@ jobs:
               }
 
               override fun onStartCommand(intent: Intent?, flags: Int, startId: Int) = START_STICKY
-
-              override fun onDestroy() {
-                  unregisterReceiver(receiver)
-                  super.onDestroy()
-              }
-
+              override fun onDestroy() { unregisterReceiver(receiver); super.onDestroy() }
               override fun onBind(intent: Intent?): IBinder? = null
           }
           END_OF_FILE
+
+          mkdir -p proj/app/src/main/java/com/example/screencustomizer
+          cat > proj/app/src/main/java/com/example/screencustomizer/LockActivity.kt <<'END_OF_FILE'
+          package com.example.screencustomizer
+
+          import android.app.KeyguardManager
+          import android.os.Bundle
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.setContent
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.gestures.detectVerticalDragGestures
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.lazy.LazyColumn
+          import androidx.compose.foundation.lazy.items
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.material.icons.Icons
+          import androidx.compose.material.icons.filled.LockOpen
+          import androidx.compose.material3.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.blur
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.input.pointer.pointerInput
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.text.style.TextAlign
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import java.text.SimpleDateFormat
+          import java.util.*
+
+          class LockActivity : ComponentActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContent {
+                      val settings = remember { NotificationStore.load(this) }
+                      var items by remember { mutableStateOf(NotificationStore.items) }
+                      DisposableEffect(Unit) {
+                          NotificationStore.onChange = { items = NotificationStore.items }
+                          onDispose { NotificationStore.onChange = null }
+                      }
+                      LockScreen(settings, items) { unlock() }
+                  }
+              }
+
+              private fun unlock() {
+                  val km = getSystemService(KeyguardManager::class.java)
+                  if (km.isKeyguardLocked) {
+                      km.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
+                          override fun onDismissSucceeded() { finish() }
+                      })
+                  } else finish()
+              }
+          }
+
+          @Composable
+          private fun LockScreen(settings: LockSettings, items: List<NotifItem>, onUnlock: () -> Unit) {
+              var drag by remember { mutableStateOf(0f) }
+              val tint = Color(settings.tintColor)
+
+              val bg = when (settings.model) {
+                  LockModel.Glass  -> Color(0xCC000000)
+                  LockModel.Minimal-> Color(0xF2000000)
+                  LockModel.Neon   -> Color(0xE6110022)
+                  LockModel.Ios    -> Color(0x99000000)
+              }
+
+              Box(
+                  Modifier
+                      .fillMaxSize()
+                      .background(bg)
+                      .pointerInput(Unit) {
+                          detectVerticalDragGestures(
+                              onDragEnd = { if (drag < -150f) onUnlock(); drag = 0f }
+                          ) { _, d -> drag += d }
+                      }
+                      .padding(24.dp)
+              ) {
+                  Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                      if (settings.showClock) {
+                          Text(
+                              text = SimpleDateFormat(if (settings.clock24h) "HH:mm" else "hh:mm", Locale.getDefault()).format(Date()),
+                              color = Color.White,
+                              fontSize = if (settings.model == LockModel.Ios) 88.sp else 76.sp,
+                              fontWeight = if (settings.model == LockModel.Neon) FontWeight.Bold else FontWeight.Light
+                          )
+                          Text(
+                              text = SimpleDateFormat("EEEE, d MMMM", Locale.getDefault()).format(Date()),
+                              color = Color.White.copy(0.7f),
+                              fontSize = 16.sp,
+                              modifier = Modifier.padding(bottom = 20.dp)
+                          )
+                      }
+
+                      if (items.isEmpty()) {
+                          Spacer(Modifier.weight(1f))
+                          Text("Tidak ada notifikasi", color = Color.White.copy(0.5f))
+                          Spacer(Modifier.weight(1f))
+                      } else {
+                          LazyColumn(
+                              Modifier.weight(1f),
+                              verticalArrangement = Arrangement.spacedBy(10.dp)
+                          ) {
+                              items(items) { n -> NotifCard(n, settings, tint) }
+                          }
+                      }
+
+                      Text(
+                          "Geser ke atas untuk membuka",
+                          color = Color.White.copy(0.45f),
+                          fontSize = 12.sp,
+                          modifier = Modifier.padding(vertical = 8.dp)
+                      )
+                      Button(
+                          onClick = onUnlock,
+                          shape = RoundedCornerShape(50)
+                      ) {
+                          Icon(Icons.Filled.LockOpen, null); Spacer(Modifier.width(6.dp)); Text("Buka kunci")
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          private fun NotifCard(n: NotifItem, s: LockSettings, tint: Color) {
+              when (s.notifStyle) {
+                  NotifCardStyle.Glass -> LiquidGlass(
+                      Modifier.fillMaxWidth(), corner = 22.dp,
+                      intensity = s.glassIntensity, tint = tint, enabled = s.glassEnabled
+                  ) {
+                      Column(Modifier.padding(14.dp)) {
+                          Text(n.app, color = Color.White.copy(0.6f), fontSize = 11.sp)
+                          Text(n.title, color = Color.White, fontWeight = FontWeight.SemiBold)
+                          Text(n.text, color = Color.White.copy(0.85f), fontSize = 13.sp)
+                      }
+                  }
+                  NotifCardStyle.Pill -> {
+                      Row(
+                          Modifier.fillMaxWidth()
+                              .background(Color.White.copy(if (s.glassEnabled) 0.14f else 0.08f), RoundedCornerShape(50))
+                              .padding(horizontal = 16.dp, vertical = 12.dp),
+                          verticalAlignment = Alignment.CenterVertically
+                      ) {
+                          Column(Modifier.weight(1f)) {
+                              Text(n.app, color = Color.White.copy(0.6f), fontSize = 10.sp)
+                              Text("${n.title} — ${n.text}", color = Color.White, maxLines = 1)
+                          }
+                      }
+                  }
+                  NotifCardStyle.Banner -> LiquidGlass(
+                      Modifier.fillMaxWidth(), corner = 16.dp,
+                      intensity = s.glassIntensity, tint = tint, enabled = s.glassEnabled
+                  ) {
+                      Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                          Box(Modifier.size(8.dp).background(tint, RoundedCornerShape(50)))
+                          Spacer(Modifier.width(10.dp))
+                          Column {
+                              Text(n.app, color = Color.White.copy(0.6f), fontSize = 10.sp)
+                              Text(n.title, color = Color.White, fontWeight = FontWeight.SemiBold)
+                              Text(n.text, color = Color.White.copy(0.8f), fontSize = 12.sp)
+                          }
+                      }
+                  }
+                  NotifCardStyle.Inline -> Column(Modifier.fillMaxWidth().padding(8.dp)) {
+                      Text(n.app, color = Color.White.copy(0.55f), fontSize = 10.sp)
+                      Text(n.title, color = Color.White, fontWeight = FontWeight.Medium)
+                      Text(n.text, color = Color.White.copy(0.8f), fontSize = 13.sp)
+                      Divider(color = Color.White.copy(0.1f), modifier = Modifier.padding(top = 8.dp))
+                  }
+              }
+          }
+          END_OF_FILE
+
           mkdir -p proj/app/src/main/java/com/example/screencustomizer
           cat > proj/app/src/main/java/com/example/screencustomizer/MainActivity.kt <<'END_OF_FILE'
           package com.example.screencustomizer
 
           import android.Manifest
-          import android.app.Activity
           import android.app.WallpaperManager
           import android.content.Intent
+          import android.media.RingtoneManager
           import android.net.Uri
           import android.os.Build
           import android.os.Bundle
           import android.provider.Settings
-          import android.widget.Button
-          import android.widget.LinearLayout
-          import android.widget.TextView
           import android.widget.Toast
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.setContent
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.rememberScrollState
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.foundation.verticalScroll
+          import androidx.compose.material.icons.Icons
+          import androidx.compose.material.icons.filled.*
+          import androidx.compose.material3.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.graphics.Brush
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import java.text.SimpleDateFormat
+          import java.util.*
 
-          class MainActivity : Activity() {
+          class MainActivity : ComponentActivity() {
 
-              private val PICK = 1
+              private var pickWallpaper by mutableStateOf<Uri?>(null)
+              private var pickSound by mutableStateOf<Uri?>(null)
 
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
-                  val d = resources.displayMetrics.density
-                  val root = LinearLayout(this).apply {
-                      orientation = LinearLayout.VERTICAL
-                      val p = (20 * d).toInt()
-                      setPadding(p, p * 2, p, p)
-                  }
-                  root.addView(TextView(this).apply {
-                      text = "Screen Customizer"; textSize = 24f
-                  })
-                  fun btn(label: String, action: () -> Unit) = root.addView(
-                      Button(this).apply { text = label; setOnClickListener { action() } }
-                  )
-
-                  btn("1. Izinkan akses notifikasi") {
-                      startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                  }
-                  btn("2. Izinkan tampil di atas aplikasi lain") {
-                      startActivity(
-                          Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
-                      )
-                  }
-                  btn("3. Pilih gambar wallpaper layar kunci") {
-                      startActivityForResult(
-                          Intent(Intent.ACTION_GET_CONTENT).setType("image/*"), PICK
-                      )
-                  }
-                  btn("4. Aktifkan layar kunci kustom") {
-                      if (Build.VERSION.SDK_INT >= 33) {
-                          requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0)
-                      }
-                      if (!Settings.canDrawOverlays(this)) {
-                          toast("Izin langkah 2 dulu")
-                      } else {
-                          startForegroundService(Intent(this, LockService::class.java))
-                          toast("Aktif. Matikan layar untuk mencoba.")
-                      }
-                  }
-                  btn("Nonaktifkan") {
-                      stopService(Intent(this, LockService::class.java))
-                      toast("Dinonaktifkan")
-                  }
-                  setContentView(root)
-              }
-
-              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-                  super.onActivityResult(requestCode, resultCode, data)
-                  val uri = data?.data
-                  if (requestCode == PICK && resultCode == RESULT_OK && uri != null) {
+              private val pickWall = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+                  pickWallpaper = uri
+                  uri?.let { u ->
                       Thread {
-                          try {
-                              contentResolver.openInputStream(uri)?.use {
+                          runCatching {
+                              contentResolver.openInputStream(u)?.use {
                                   WallpaperManager.getInstance(this)
                                       .setStream(it, null, true, WallpaperManager.FLAG_LOCK)
                               }
-                              runOnUiThread { toast("Wallpaper layar kunci diganti") }
-                          } catch (e: Exception) {
-                              runOnUiThread { toast("Gagal: ${e.message}") }
                           }
                       }.start()
                   }
               }
 
-              private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
-          }
-          END_OF_FILE
-          mkdir -p proj/app/src/main/java/com/example/screencustomizer
-          cat > proj/app/src/main/java/com/example/screencustomizer/NotifService.kt <<'END_OF_FILE'
-          package com.example.screencustomizer
+              private val pickSnd = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+                  pickSound = uri
+              }
 
-          import android.app.Notification
-          import android.os.Handler
-          import android.os.Looper
-          import android.service.notification.NotificationListenerService
-          import android.service.notification.StatusBarNotification
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContent { AppUI() }
+              }
 
-          class NotifService : NotificationListenerService() {
-
-              override fun onListenerConnected() = refresh()
-              override fun onNotificationPosted(sbn: StatusBarNotification?) = refresh()
-              override fun onNotificationRemoved(sbn: StatusBarNotification?) = refresh()
-
-              private fun refresh() {
-                  val list = try {
-                      activeNotifications.orEmpty()
-                          .filter { it.packageName != packageName && !it.isOngoing }
-                          .map { sbn ->
-                              val extras = sbn.notification.extras
-                              NotifItem(
-                                  app = appLabel(sbn.packageName),
-                                  title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty(),
-                                  text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
-                              )
-                          }
-                  } catch (e: Exception) {
-                      emptyList()
+              @OptIn(ExperimentalMaterial3Api::class)
+              @Composable
+              private fun AppUI() {
+                  val ctx = LocalContext.current
+                  var s by remember { mutableStateOf(NotificationStore.load(ctx)) }
+                  var previewItems by remember {
+                      mutableStateOf(
+                          listOf(
+                              NotifItem("WhatsApp", "Budi", "Halo, apa kabar?"),
+                              NotifItem("Gmail", "Promo", "Diskon 50% hari ini"),
+                              NotifItem("Instagram", "rani", "Mengirim reels")
+                          )
+                      )
                   }
-                  NotificationStore.items = list
-                  NotificationStore.onChange?.let { Handler(Looper.getMainLooper()).post(it) }
+                  val tint = Color(s.tintColor)
+
+                  fun persist(new: LockSettings) { s = new; NotificationStore.save(ctx, new) }
+
+                  Scaffold(
+                      containerColor = Color(0xFF0B0B12),
+                      topBar = {
+                          TopAppBar(
+                              title = { Text("Screen Customizer", color = Color.White) },
+                              colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
+                          )
+                      }
+                  ) { pad ->
+                      Column(
+                          Modifier
+                              .padding(pad)
+                              .verticalScroll(rememberScrollState())
+                              .padding(16.dp)
+                              .background(
+                                  Brush.verticalGradient(
+                                      listOf(Color(0xFF1B1035), Color(0xFF0B0B12))
+                                  )
+                              )
+                      ) {
+                          // ---- Preview ----
+                          Text("Preview", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                          Spacer(Modifier.height(8.dp))
+                          LockPreview(s, previewItems, tint)
+                          Spacer(Modifier.height(20.dp))
+
+                          // ---- Permissions ----
+                          GlassSection("Izin", tint, s) {
+                              PermRow("Akses notifikasi", Icons.Filled.Notifications) {
+                                  ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                              }
+                              PermRow("Tampil di atas aplikasi", Icons.Filled.Layers) {
+                                  ctx.startActivity(
+                                      Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}"))
+                                  )
+                              }
+                              PermRow("Notifikasi Android 13+", Icons.Filled.Campaign) {
+                                  if (Build.VERSION.SDK_INT >= 33)
+                                      requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0)
+                              }
+                              PermRow("Wallpaper layar kunci", Icons.Filled.Wallpaper) {
+                                  pickWall.launch("image/*")
+                              }
+                          }
+
+                          Spacer(Modifier.height(16.dp))
+
+                          // ---- Lock model ----
+                          GlassSection("Model Layar Kunci", tint, s) {
+                              Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                  LockModel.values().forEach { m ->
+                                      FilterChip(
+                                          selected = s.model == m,
+                                          onClick = { persist(s.copy(model = m)) },
+                                          label = { Text(m.name) }
+                                      )
+                                  }
+                              }
+                          }
+
+                          Spacer(Modifier.height(16.dp))
+
+                          // ---- Notification card style ----
+                          GlassSection("Gaya Kartu Notifikasi", tint, s) {
+                              Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                  NotifCardStyle.values().forEach { st ->
+                                      FilterChip(
+                                          selected = s.notifStyle == st,
+                                          onClick = { persist(s.copy(notifStyle = st)) },
+                                          label = { Text(st.name) }
+                                      )
+                                  }
+                              }
+                          }
+
+                          Spacer(Modifier.height(16.dp))
+
+                          // ---- Glass settings ----
+                          GlassSection("Liquid Glass", tint, s) {
+                              Row(verticalAlignment = Alignment.CenterVertically) {
+                                  Text("Aktif", color = Color.White, modifier = Modifier.weight(1f))
+                                  Switch(checked = s.glassEnabled, onCheckedChange = { persist(s.copy(glassEnabled = it)) })
+                              }
+                              Text("Intensitas ${"%.2f".format(s.glassIntensity)}", color = Color.White.copy(0.8f))
+                              Slider(
+                                  value = s.glassIntensity,
+                                  onValueChange = { persist(s.copy(glassIntensity = it)) },
+                                  valueRange = 0f..1f
+                              )
+                              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                  listOf(0xFF7B61FF, 0xFF00E5FF, 0xFFFF3D71, 0xFF00FFB2).forEach { c ->
+                                      Box(
+                                          Modifier
+                                              .size(28.dp)
+                                              .background(Color(c), RoundedCornerShape(50))
+                                              .then(
+                                                  if (s.tintColor == c) Modifier.padding(3.dp) else Modifier
+                                              )
+                                      ) { }
+                                  }
+                              }
+                          }
+
+                          Spacer(Modifier.height(16.dp))
+
+                          // ---- Sound ----
+                          GlassSection("Suara & Getar", tint, s) {
+                              Row(verticalAlignment = Alignment.CenterVertically) {
+                                  Text("Suara notifikasi", color = Color.White, modifier = Modifier.weight(1f))
+                                  Switch(checked = s.soundEnabled, onCheckedChange = { persist(s.copy(soundEnabled = it)) })
+                              }
+                              Row(verticalAlignment = Alignment.CenterVertically) {
+                                  Text("Getar", color = Color.White, modifier = Modifier.weight(1f))
+                                  Switch(checked = s.vibrate, onCheckedChange = { persist(s.copy(vibrate = it)) })
+                              }
+                              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                  Button(onClick = { pickSnd.launch("audio/*") }) { Text("Pilih suara") }
+                                  Button(onClick = {
+                                      val u = if (s.soundUri.isNotBlank()) Uri.parse(s.soundUri)
+                                              else NotificationStore.defaultSound(ctx)
+                                      runCatching { RingtoneManager.getRingtone(ctx, u)?.play() }
+                                  }) { Text("Preview") }
+                              }
+                              if (s.soundUri.isNotBlank()) {
+                                  Text("Aktif: ${s.soundUri.takeLast(40)}", color = Color.White.copy(0.6f), fontSize = 11.sp)
+                              }
+                              pickSound?.let { u ->
+                                  LaunchedEffect(u) {
+                                      persist(s.copy(soundUri = u.toString()))
+                                      pickSound = null
+                                  }
+                              }
+                          }
+
+                          Spacer(Modifier.height(16.dp))
+
+                          // ---- Toggle service ----
+                          Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                              Button(
+                                  onClick = {
+                                      if (!Settings.canDrawOverlays(ctx)) {
+                                          Toast.makeText(ctx, "Izinkan overlay dulu", Toast.LENGTH_SHORT).show()
+                                      } else {
+                                          ctx.startForegroundService(Intent(ctx, LockService::class.java))
+                                          Toast.makeText(ctx, "Aktif", Toast.LENGTH_SHORT).show()
+                                      }
+                                  },
+                                  modifier = Modifier.weight(1f)
+                              ) { Text("Aktifkan") }
+                              OutlinedButton(
+                                  onClick = {
+                                      ctx.stopService(Intent(ctx, LockService::class.java))
+                                      Toast.makeText(ctx, "Nonaktif", Toast.LENGTH_SHORT).show()
+                                  },
+                                  modifier = Modifier.weight(1f)
+                              ) { Text("Matikan") }
+                          }
+
+                          Spacer(Modifier.height(24.dp))
+                          Text(
+                              "Catatan: preview menggunakan data contoh. Notifikasi nyata muncul di layar kunci bila akses notifikasi sudah diizinkan.",
+                              color = Color.White.copy(0.4f), fontSize = 11.sp
+                          )
+                      }
+                  }
               }
 
-              private fun appLabel(pkg: String): String = try {
-                  packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
-              } catch (e: Exception) {
-                  pkg
+              @Composable
+              private fun LockPreview(s: LockSettings, items: List<NotifItem>, tint: Color) {
+                  val bg = when (s.model) {
+                      LockModel.Glass   -> Brush.verticalGradient(listOf(Color(0xFF2B1B5A), Color(0xFF0B0B12)))
+                      LockModel.Minimal -> Brush.verticalGradient(listOf(Color.Black, Color.Black))
+                      LockModel.Neon    -> Brush.verticalGradient(listOf(Color(0xFF110022), Color(0xFF000000)))
+                      LockModel.Ios     -> Brush.verticalGradient(listOf(Color(0xFF3A3A3A), Color(0xFF111111)))
+                  }
+                  Box(
+                      Modifier
+                          .fillMaxWidth()
+                          .height(360.dp)
+                          .background(bg, RoundedCornerShape(24.dp))
+                          .padding(16.dp)
+                  ) {
+                      Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxSize()) {
+                          Text(
+                              SimpleDateFormat(if (s.clock24h) "HH:mm" else "hh:mm", Locale.getDefault()).format(Date()),
+                              color = Color.White, fontSize = 44.sp,
+                              fontWeight = if (s.model == LockModel.Neon) FontWeight.Bold else FontWeight.Light
+                          )
+                          Text(
+                              SimpleDateFormat("EEEE, d MMM", Locale.getDefault()).format(Date()),
+                              color = Color.White.copy(0.6f), fontSize = 12.sp
+                          )
+                          Spacer(Modifier.height(12.dp))
+                          items.take(3).forEach { n ->
+                              Spacer(Modifier.height(6.dp))
+                              PreviewNotifCard(n, s, tint)
+                          }
+                      }
+                  }
               }
-          }
-          END_OF_FILE
-          mkdir -p proj/app/src/main/java/com/example/screencustomizer
-          cat > proj/app/src/main/java/com/example/screencustomizer/NotificationStore.kt <<'END_OF_FILE'
-          package com.example.screencustomizer
 
-          data class NotifItem(val app: String, val title: String, val text: String)
+              @Composable
+              private fun PreviewNotifCard(n: NotifItem, s: LockSettings, tint: Color) {
+                  when (s.notifStyle) {
+                      NotifCardStyle.Glass -> LiquidGlass(
+                          Modifier.fillMaxWidth(), corner = 18.dp,
+                          intensity = s.glassIntensity, tint = tint, enabled = s.glassEnabled, blurRadius = 0f
+                      ) {
+                          Column(Modifier.padding(10.dp)) {
+                              Text(n.app, color = Color.White.copy(0.6f), fontSize = 10.sp)
+                              Text(n.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                              Text(n.text, color = Color.White.copy(0.8f), fontSize = 12.sp)
+                          }
+                      }
+                      NotifCardStyle.Pill -> Row(
+                          Modifier.fillMaxWidth()
+                              .background(Color.White.copy(if (s.glassEnabled) 0.14f else 0.08f), RoundedCornerShape(50))
+                              .padding(horizontal = 12.dp, vertical = 8.dp)
+                      ) {
+                          Text("${n.app}: ${n.title}", color = Color.White, fontSize = 12.sp, maxLines = 1)
+                      }
+                      NotifCardStyle.Banner -> LiquidGlass(
+                          Modifier.fillMaxWidth(), corner = 14.dp,
+                          intensity = s.glassIntensity, tint = tint, enabled = s.glassEnabled, blurRadius = 0f
+                      ) {
+                          Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                              Box(Modifier.size(8.dp).background(tint, RoundedCornerShape(50)))
+                              Spacer(Modifier.width(8.dp))
+                              Column {
+                                  Text(n.app, color = Color.White.copy(0.6f), fontSize = 9.sp)
+                                  Text(n.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                              }
+                          }
+                      }
+                      NotifCardStyle.Inline -> Column(Modifier.fillMaxWidth().padding(4.dp)) {
+                          Text(n.app, color = Color.White.copy(0.6f), fontSize = 9.sp)
+                          Text(n.title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                      }
+                  }
+              }
 
-          object NotificationStore {
-              @Volatile var items: List<NotifItem> = emptyList()
-              @Volatile var onChange: (() -> Unit)? = null
+              @Composable
+              private fun GlassSection(title: String, tint: Color, s: LockSettings, content: @Composable ColumnScope.() -> Unit) {
+                  LiquidGlass(
+                      modifier = Modifier.fillMaxWidth(),
+                      corner = 24.dp, intensity = s.glassIntensity, tint = tint, enabled = s.glassEnabled, blurRadius = 0f
+                  ) {
+                      Column(Modifier.padding(16.dp)) {
+                          Text(title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                          Spacer(Modifier.height(8.dp))
+                          content()
+                      }
+                  }
+              }
+
+              @Composable
+              private fun PermRow(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
+                  Row(
+                      Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                      verticalAlignment = Alignment.CenterVertically
+                  ) {
+                          Icon(icon, null, tint = Color.White.copy(0.85f))
+                          Spacer(Modifier.width(12.dp))
+                          Text(label, color = Color.White, modifier = Modifier.weight(1f), fontSize = 14.sp)
+                          TextButton(onClick = onClick) { Text("Buka") }
+                      }
+                  }
+              }
           }
           END_OF_FILE
 
