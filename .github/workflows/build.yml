@@ -1,38 +1,31 @@
 name: Build APK
-
 on:
   push:
   workflow_dispatch:
-
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Unzip project
+      - name: Ekstrak zip dan cari project
         run: |
-          unzip -q LiveCam.zip -d work
-          DIR=$(dirname "$(find work -name settings.gradle.kts | head -1)")
-          echo "PROJECT_DIR=$DIR" >> $GITHUB_ENV
+          mkdir -p extracted
+          for z in *.zip; do unzip -q -o "$z" -d extracted; done
+          f=$(find extracted -name settings.gradle.kts | head -n 1)
+          echo "PROJECT_DIR=$(dirname "$f")" >> $GITHUB_ENV
 
       - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Accept Android licenses
-        run: yes | sdkmanager --licenses > /dev/null || true
+        with: { distribution: temurin, java-version: 17 }
 
       - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
+        with: { gradle-version: "8.9" }
 
-      - name: Build debug APK
-        working-directory: ${{ env.PROJECT_DIR }}
+      - name: Build
         run: gradle assembleDebug --no-daemon
+        working-directory: ${{ env.PROJECT_DIR }}
 
       - uses: actions/upload-artifact@v4
         with:
-          name: LiveCam-debug-apk
-          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
+          name: APK
+          path: extracted/**/app/build/outputs/apk/debug/*.apk
